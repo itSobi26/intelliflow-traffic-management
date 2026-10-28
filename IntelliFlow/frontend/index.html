@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="IntelliFlow Pakistan: AI-Driven Emergency Prioritization & Tactical Traffic Management System simulation client.">
+    <title>IntelliFlow - Tactical Emergency Traffic simulation</title>
+    <link rel="stylesheet" href="style.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+</head>
+
+<body>
+    <div class="app-container">
+        <header>
+            <div class="logo">
+                <span class="logo-icon">🚦</span>
+                <div>
+                    <h1>IntelliFlow Pakistan</h1>
+                    <span class="sub-logo">Tactical Traffic Operations</span>
+                </div>
+            </div>
+            <div class="controls">
+                <div class="control-group">
+                    <span class="control-label">Preset:</span>
+                    <select id="preset-select" class="input-light select-control">
+                        <option value="default">Default Grid</option>
+                        <option value="islamabad">Islamabad Sectors</option>
+                        <option value="karachi">Karachi Expressway</option>
+                        <option value="rawalpindi">Rawalpindi Corridors</option>
+                    </select>
+                </div>
+                
+                <div class="control-group">
+                    <span class="control-label">Routing:</span>
+                    <select id="algorithm-select" class="input-light select-control">
+                        <option value="ai_hybrid">AI-Hybrid (A* + Congestion)</option>
+                        <option value="congestion_aware">Congestion-Aware</option>
+                        <option value="astar">A* Heuristic</option>
+                        <option value="dijkstra">Dijkstra Search</option>
+                    </select>
+                </div>
+
+                <div class="control-group">
+                    <button id="play-pause-btn" class="btn icon-btn">⏸ Pause</button>
+                    <select id="speed-select" class="input-light speed-control">
+                        <option value="1">1x Speed</option>
+                        <option value="2">2x Speed</option>
+                        <option value="5">5x Speed</option>
+                        <option value="10">10x Speed</option>
+                    </select>
+                </div>
+                
+                <div class="control-group">
+                    <input type="number" id="spawn-count" value="15" min="1" max="500" class="input-light count-input">
+                    <button id="spawn-btn" class="btn primary">Spawn Batch</button>
+                </div>
+                <button id="spawn-single-btn" class="btn secondary">Spawn 1</button>
+                <button id="emergency-btn" class="btn danger animated-pulse">🚑 Emergency</button>
+                <button id="convoy-btn" class="btn warning animated-pulse-gold">⭐ Convoy</button>
+                <button id="reset-btn" class="btn secondary">Reset</button>
+            </div>
+        </header>
+
+        <main>
+            <div class="canvas-container">
+                <canvas id="simulation-canvas"></canvas>
+                <div class="canvas-overlay">
+                    <p class="overlay-hint"><span class="highlight">Click Node</span> to set start point. <span class="highlight">Click another Node</span> to set destination.</p>
+                </div>
+            </div>
+            <aside class="stats-panel">
+                <div class="panel-section">
+                    <h2>Live Operations</h2>
+                    <div class="stat-item">
+                        <span class="label">Running Time</span>
+                        <span id="stat-time" class="value mono">00:00</span>
+                    </div>
+                    <div class="stat-item">
+                        <span class="label">Active Vehicles</span>
+                        <span id="stat-vehicles" class="value mono">0</span>
+                    </div>
+                    <div class="stat-item">
+                        <span class="label">Max Driver Wait</span>
+                        <span id="stat-max-wait" class="value mono text-green">0.0s</span>
+                    </div>
+                    <div class="stat-item">
+                        <span class="label">Frustrated Drivers</span>
+                        <span id="stat-frustrated" class="value mono status-off">0</span>
+                    </div>
+                    <div class="stat-item">
+                        <span class="label">Emergency Mode</span>
+                        <span id="stat-emergency" class="value status-off">Inactive</span>
+                    </div>
+                    <div class="stat-item">
+                        <span class="label">Network Congestion</span>
+                        <div class="congestion-bar-container">
+                            <div id="congestion-bar" class="congestion-bar" style="width: 0%"></div>
+                        </div>
+                        <span id="stat-congestion" class="value text-green">Low (0%)</span>
+                    </div>
+                </div>
+
+                <div class="panel-section route-planner">
+                    <h2>Tactical Route Planner</h2>
+                    <div class="selection-box">
+                        <div class="sel-node">
+                            <span class="sel-label start">Start:</span>
+                            <span id="select-start" class="sel-val">None (Click map)</span>
+                        </div>
+                        <div class="sel-node">
+                            <span class="sel-label end">Dest:</span>
+                            <span id="select-end" class="sel-val">None (Click map)</span>
+                        </div>
+                    </div>
+                    <div class="route-spawn-controls">
+                        <div class="control-row">
+                            <label for="custom-vehicle-type">Type:</label>
+                            <select id="custom-vehicle-type" class="input-light">
+                                <option value="standard">Standard Car</option>
+                                <option value="rickshaw">🛺 Rickshaw/Qingqi</option>
+                                <option value="ambulance">🚑 Ambulance</option>
+                                <option value="vip">⭐ VIP Convoy</option>
+                            </select>
+                        </div>
+                        <div class="control-row">
+                            <label for="custom-vehicle-algorithm">Routing:</label>
+                            <select id="custom-vehicle-algorithm" class="input-light">
+                                <option value="ai_hybrid">AI-Hybrid (A* + Congestion)</option>
+                                <option value="congestion_aware">Congestion-Aware</option>
+                                <option value="astar">A* Heuristic</option>
+                                <option value="dijkstra">Dijkstra Search</option>
+                            </select>
+                        </div>
+                        <button id="custom-spawn-btn" class="btn primary full-width" disabled>Deploy Tactical Vehicle</button>
+                        <button id="clear-selection-btn" class="btn secondary full-width">Clear Points</button>
+                    </div>
+                </div>
+            </aside>
+        </main>
+    </div>
+    <script src="script.js"></script>
+</body>
+
+</html>
