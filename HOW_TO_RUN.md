@@ -9,7 +9,7 @@ This guide explains how to run the IntelliFlow project, including the backend se
 
 ## Prerequisites
 
-- Python 3.8+ installed on your system.
+- Python 3.10+ installed on your system.
 - `pip` (Python package installer).
 
 ## Setup & Installation
@@ -66,6 +66,25 @@ This guide explains how to run the IntelliFlow project, including the backend se
     [http://127.0.0.1:8000](http://127.0.0.1:8000)
 
     The backend automatically serves the frontend files, so you should see the IntelliFlow interface.
+
+## Admin Key
+
+Changing the simulation (spawning vehicles, pausing, resetting) needs an admin key. The server prints a new key in its log at every start:
+
+```
+IntelliFlow admin key for this run: ...
+```
+
+The page asks for it once per browser tab. To use a fixed key instead, set it before starting the server:
+
+```bash
+# macOS/Linux
+export INTELLIFLOW_ADMIN_KEY="a-long-random-value"
+# Windows PowerShell
+$env:INTELLIFLOW_ADMIN_KEY="a-long-random-value"
+```
+
+Never commit the key to GitHub. If another website must call the API, list its address in `INTELLIFLOW_ALLOWED_ORIGINS`, separated by commas.
 
 ## Additional Scripts
 

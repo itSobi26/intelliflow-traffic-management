@@ -1,26 +1,32 @@
-
 import math
 import random
 from typing import List, Dict, Tuple
-from models import SimulationState, VehicleCreate, RoadCreate
-from graph import Graph
+from graph import Graph, METERS_PER_UNIT
 
 class TrafficLight:
+    """Signal controller for one intersection; one approach is green at a time.
+
+    Every change of green goes GREEN -> YELLOW -> all RED -> GREEN, including
+    emergency preemption, so conflicting traffic always has time to clear.
+    """
+    YELLOW_DURATION = 3.0
+    ALL_RED_DURATION = 2.0
+    MIN_GREEN = 3.0
+    MAX_GREEN = 45.0
+    MAX_WAIT = 45.0
+    PREEMPT_DISTANCE = 200.0  # metres
+    PRIORITY = {"ambulance": 0, "vip": 1}  # lower wins
+
     def __init__(self, id: str):
         self.id = id
         self.states: Dict[str, str] = {}
         self.incoming_roads: List[str] = []
-        self.cycle_timer = 0
+        self.phase = "GREEN"  # "GREEN", "YELLOW" or "ALL_RED"
+        self.phase_timer = 0.0
         self.current_green_node = None
-        self.green_duration = 5.0
-        self.priority_request_source = None
-        
-        # State Machine: "GREEN", "YELLOW", "RED"
-        self.is_yellow_phase = False
-        self.yellow_duration = 3.0
         self.next_green_node = None
-        
-        self.emergency_queue: Dict[str, float] = {}
+        # approach -> (priority rank, distance in metres)
+        self.emergency_queue: Dict[str, Tuple[int, float]] = {}
         self.time_since_last_green: Dict[str, float] = {}
 
     def add_incoming(self, source_node_id: str):
@@ -29,121 +35,107 @@ class TrafficLight:
             self.states[source_node_id] = "RED"
             self.time_since_last_green[source_node_id] = 0.0
 
+    def request_priority(self, source: str, vehicle_type: str, distance: float):
+        request = (self.PRIORITY[vehicle_type], distance)
+        if source not in self.emergency_queue or request < self.emergency_queue[source]:
+            self.emergency_queue[source] = request
+
+    def _priority_target(self):
+        """Approach that should be preempted for, or None."""
+        near = {s: r for s, r in self.emergency_queue.items() if r[1] < self.PREEMPT_DISTANCE}
+        if not near:
+            return None
+        best = min(near, key=near.get)
+        current = self.current_green_node
+        # Do not flip between two vehicles of equal rank; let the first one clear.
+        if self.phase == "GREEN" and current in near and near[current][0] == near[best][0]:
+            return current
+        return best
+
+    def _start_clearance(self, next_green: str):
+        self.states[self.current_green_node] = "YELLOW"
+        self.next_green_node = next_green
+        self.phase = "YELLOW"
+        self.phase_timer = 0.0
+
     def step(self, dt: float, waiting_counts: Dict[str, int], waiting_frustrations: Dict[str, float], max_wait_times: Dict[str, float]):
         if not self.incoming_roads:
             return
-            
-        # Update Starvation Timers
+
         for road in self.incoming_roads:
-            if self.states[road] != "GREEN" and not self.is_yellow_phase:
-                self.time_since_last_green[road] += dt
-            else:
+            if self.states[road] == "GREEN":
                 self.time_since_last_green[road] = 0.0
+            else:
+                self.time_since_last_green[road] += dt
 
-        # 1. Emergency Override (only when emergency vehicle is close, within 200m)
-        if self.emergency_queue:
-            best_source = min(self.emergency_queue, key=self.emergency_queue.get)
-            closest_dist = self.emergency_queue[best_source]
-            
-            # Only activate emergency override if vehicle is close enough
-            # Otherwise allow starvation override to prevent 50+ second waits
-            if closest_dist < 200.0:
-                self.is_yellow_phase = False
-                self.current_green_node = best_source
-                for source in self.incoming_roads:
-                    self.states[source] = "GREEN" if source == best_source else "RED"
-                self.cycle_timer = 0
-                return
+        target = self._priority_target()
 
-        # 2. Initialization
-        if not self.current_green_node:
-            self.current_green_node = self.incoming_roads[0]
+        # First step: everything is red, so any approach can safely go green.
+        if self.current_green_node is None:
+            self.current_green_node = target or self.incoming_roads[0]
             self.states[self.current_green_node] = "GREEN"
-            
-        self.cycle_timer += dt
-        
-        # 3. Yellow Phase Logic
-        if self.is_yellow_phase:
-            if self.cycle_timer >= self.yellow_duration:
-                # Switch to Next Green
-                self.is_yellow_phase = False
+
+        self.phase_timer += dt
+
+        # 1. Clearance. An emergency may change who is next, never the timing.
+        if self.phase != "GREEN":
+            if target:
+                self.next_green_node = target
+            if self.phase == "YELLOW" and self.phase_timer >= self.YELLOW_DURATION:
                 self.states[self.current_green_node] = "RED"
+                self.phase = "ALL_RED"
+                self.phase_timer = 0.0
+            elif self.phase == "ALL_RED" and self.phase_timer >= self.ALL_RED_DURATION:
                 self.current_green_node = self.next_green_node
                 self.states[self.current_green_node] = "GREEN"
-                self.cycle_timer = 0
-                
-                # Dynamic Duration for New Green
-                next_count = waiting_counts.get(self.current_green_node, 0)
-                self.green_duration = min(5.0 + next_count * 1.5, 30.0) 
+                self.phase = "GREEN"
+                self.phase_timer = 0.0
             return
 
-        # 4. Green Phase Logic using AI Neural-Heuristic Utility score (Decide to Switch)
-        # Weights representing AI configuration policy
+        # 2. Emergency preemption: hold the green, or clear towards the vehicle.
+        if target:
+            if target != self.current_green_node:
+                self._start_clearance(target)
+            return
+
+        # 3. Normal operation: hand-tuned utility score decides when to switch.
         W_queue = 2.5
         W_frust = 3.5
         W_starve = 0.8
         W_flow = 1.5
         W_decay = 0.4
         SwitchingCost = 12.0
-        
-        current_lane_count = waiting_counts.get(self.current_green_node, 0)
-        
-        # Starvation override check: has any vehicle waited > 45.0 seconds?
-        # (Using 45s threshold to account for ~3s yellow transition, keeping effective max under 50s)
-        # Force switch to that lane, overriding normal heuristic utility calculations.
-        starvation_winner = None
-        max_wait = -1.0
-        for road in self.incoming_roads:
-            if road == self.current_green_node:
-                continue
-            road_wait = max_wait_times.get(road, 0.0)
-            if road_wait >= 45.0 and road_wait > max_wait:
-                max_wait = road_wait
-                starvation_winner = road
 
-        # Utility of keeping the current lane green decays with elapsed green time
-        u_keep = max(0.0, current_lane_count * W_flow - max(0.0, self.cycle_timer - 3.0) * W_decay)
-        
-        # Calculate utility for other lanes
-        best_node = None
-        max_switch_utility = -1.0
-        
-        for road in self.incoming_roads:
-            if road == self.current_green_node:
-                continue
-                
-            count = waiting_counts.get(road, 0)
-            wait = self.time_since_last_green[road]
-            road_max_frust = waiting_frustrations.get(road, 0.0)
-            
-            # Switch Utility Score
-            u_switch = count * W_queue + wait * W_starve + road_max_frust * W_frust
-            if u_switch > max_switch_utility:
-                max_switch_utility = u_switch
-                best_node = road
-                
-        should_switch = False
-        
-        # Forced switch triggers (safety valves)
-        if starvation_winner and self.cycle_timer >= 3.0:
-            should_switch = True
-            best_node = starvation_winner
-        elif self.cycle_timer >= 45.0:
-            should_switch = True
-        elif self.cycle_timer >= 3.0:
-            # Switch if another lane has a significantly higher utility
-            if best_node and max_switch_utility > u_keep + SwitchingCost:
-                should_switch = True
-            # Switch if current lane is empty and others are waiting
-            elif current_lane_count == 0 and best_node and waiting_counts.get(best_node, 0) > 0:
-                should_switch = True
+        if self.phase_timer < self.MIN_GREEN:
+            return
 
-        if should_switch and best_node:
-            # Start Yellow Phase
-            self.states[self.current_green_node] = "YELLOW"
-            self.is_yellow_phase = True
-            self.next_green_node = best_node
-            self.cycle_timer = 0
+        others = [r for r in self.incoming_roads if r != self.current_green_node]
+        if not others:
+            return
+
+        # A vehicle that waited too long overrides the utility score.
+        longest = max(others, key=lambda r: max_wait_times.get(r, 0.0))
+        if max_wait_times.get(longest, 0.0) >= self.MAX_WAIT:
+            self._start_clearance(longest)
+            return
+
+        def utility(road):
+            return (waiting_counts.get(road, 0) * W_queue
+                    + self.time_since_last_green[road] * W_starve
+                    + waiting_frustrations.get(road, 0.0) * W_frust)
+
+        # Only roads with traffic can win; an empty road never needs a green.
+        demand = [r for r in others if waiting_counts.get(r, 0) > 0]
+        if not demand:
+            return
+        best = max(demand, key=utility)
+        current_count = waiting_counts.get(self.current_green_node, 0)
+        u_keep = max(0.0, current_count * W_flow - max(0.0, self.phase_timer - 3.0) * W_decay)
+
+        if (self.phase_timer >= self.MAX_GREEN
+                or current_count == 0
+                or utility(best) > u_keep + SwitchingCost):
+            self._start_clearance(best)
 
 
 class Vehicle:
@@ -195,6 +187,8 @@ class Simulation:
         self.vehicles: Dict[str, Vehicle] = {}
         self.traffic_lights: Dict[str, TrafficLight] = {}
         self.time = 0.0
+        self.completed_vehicles = 0
+        self.completed_wait_time = 0.0
         self.edge_lengths: Dict[Tuple[str, str], float] = {}
         self.road_blockages: Dict[Tuple[str, str], bool] = {} # Pakistan: frustration blockages
 
@@ -209,7 +203,7 @@ class Simulation:
         if v in self.traffic_lights:
             self.traffic_lights[v].add_incoming(u)
             
-        dist = math.sqrt((n2.x - n1.x)**2 + (n2.y - n1.y)**2) * 15.0 # Scale factor of 15.0 to represent real meters
+        dist = math.sqrt((n2.x - n1.x)**2 + (n2.y - n1.y)**2) * METERS_PER_UNIT
         self.edge_lengths[(u, v)] = dist
         return dist
 
@@ -218,7 +212,7 @@ class Simulation:
             return self.edge_lengths[(u, v)]
         n1 = self.graph.nodes[u]
         n2 = self.graph.nodes[v]
-        d = math.sqrt((n2.x - n1.x)**2 + (n2.y - n1.y)**2) * 15.0
+        d = math.sqrt((n2.x - n1.x)**2 + (n2.y - n1.y)**2) * METERS_PER_UNIT
         self.edge_lengths[(u, v)] = d
         return d
 
@@ -281,12 +275,17 @@ class Simulation:
         else:
             return self.graph.dijkstra_shortest_path(start, end)
 
-    def add_vehicle(self, id: str, start: str, end: str, type: str, algorithm: str = "dijkstra"):
+    def add_vehicle(self, id: str, start: str, end: str, type: str, algorithm: str = "dijkstra") -> bool:
+        """Add a vehicle. Returns False if the id is taken or there is no route."""
+        if id in self.vehicles:
+            return False
         path = self.get_path(start, end, algorithm, type)
         if path and len(path) > 1:
             v = Vehicle(id, path, type, algorithm)
             v.cached_edge_len = self.get_edge_length(v.current_u, v.current_v)
             self.vehicles[id] = v
+            return True
+        return False
 
     def step(self, dt: float):
         self.time += dt
@@ -376,19 +375,14 @@ class Simulation:
             if v.vehicle_type in ["ambulance", "vip"] and target_id:
                 dist_to_target = v.cached_edge_len - v.position_on_edge
                 if target_id in self.traffic_lights:
-                    tl = self.traffic_lights[target_id]
-                    if dist_to_target < tl.emergency_queue.get(u, float('inf')):
-                        tl.emergency_queue[u] = dist_to_target
-                
+                    self.traffic_lights[target_id].request_priority(u, v.vehicle_type, dist_to_target)
+
+                # Also warn the next intersection on the route (green wave).
                 if v.current_edge_idx + 2 < len(v.path):
                     target_next = v.path[v.current_edge_idx + 2]
                     if target_next in self.traffic_lights:
-                       u_next = target_id
-                       len_next = self.get_edge_length(u_next, target_next)
-                       total_dist = dist_to_target + len_next
-                       tl_next = self.traffic_lights[target_next]
-                       if total_dist < tl_next.emergency_queue.get(u_next, float('inf')):
-                           tl_next.emergency_queue[u_next] = total_dist
+                        total_dist = dist_to_target + self.get_edge_length(target_id, target_next)
+                        self.traffic_lights[target_next].request_priority(target_id, v.vehicle_type, total_dist)
 
         # 3. Step Lights
         for tid, tl in self.traffic_lights.items():
@@ -425,6 +419,9 @@ class Simulation:
                      v.status = "arrived"
                      v.wait_time = 0.0
                      v.frustration = 0.0
+                     self.completed_vehicles += 1
+                     self.completed_wait_time += v.cumulative_wait_time
+                     del self.vehicles[v.id]  # keeps memory flat on long runs
                      continue
                 
                 # Dynamic Re-routing (using vehicle type specific costs)
@@ -457,7 +454,9 @@ class Simulation:
                 "active_vehicles": active_count,
                 "congestion_level": congestion_metric,
                 "max_wait_time": max_wait_time,
-                "frustrated_count": frustrated_count
+                "frustrated_count": frustrated_count,
+                "completed_vehicles": self.completed_vehicles,
+                "average_wait_time": self.completed_wait_time / self.completed_vehicles if self.completed_vehicles else 0.0
             },
             "vehicles": [
                 self.get_vehicle_state(v) for v in active

@@ -1,22 +1,75 @@
-from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import Optional
-from simulation import Simulation, VehicleCreate
-import time
-import random
+import asyncio
+import hmac
+import logging
 import os
+import random
+import secrets
+import uuid
+from contextlib import asynccontextmanager
 
-app = FastAPI()
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+from models import ConfigUpdate, VehicleCreate
+from simulation import Simulation
+
+log = logging.getLogger("uvicorn.error")
+
+TICK_SECONDS = 0.1
+MAX_ACTIVE_VEHICLES = 2000
+
+# Everything that changes the simulation needs this key. Without the variable a
+# new random key is made at each start and printed in the server log.
+ADMIN_KEY = os.environ.get("INTELLIFLOW_ADMIN_KEY") or secrets.token_urlsafe(24)
+KEY_IS_GENERATED = not os.environ.get("INTELLIFLOW_ADMIN_KEY")
+
+
+def advance():
+    """Move the simulation forward by one tick of real time."""
+    if is_paused:
+        return
+    steps = max(1, int(speed_multiplier))
+    dt = TICK_SECONDS * speed_multiplier / steps
+    for _ in range(steps):
+        sim.step(dt)
+
+
+async def run_clock():
+    while True:
+        try:
+            advance()
+        except Exception:
+            log.exception("Simulation step failed")
+        await asyncio.sleep(TICK_SECONDS)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    if KEY_IS_GENERATED:
+        log.info("IntelliFlow admin key for this run: %s", ADMIN_KEY)
+    clock = asyncio.create_task(run_clock())
+    yield
+    clock.cancel()
+
+
+def require_key(x_api_key: str = Header(default="")):
+    if not hmac.compare_digest(x_api_key.encode(), ADMIN_KEY.encode()):
+        raise HTTPException(status_code=401, detail="Missing or wrong X-API-Key")
+
+
+app = FastAPI(title="IntelliFlow", lifespan=lifespan)
+
+# The dashboard is served from this same address, so other sites get no access
+# unless they are listed, separated by commas, in INTELLIFLOW_ALLOWED_ORIGINS.
+allowed_origins = [o.strip() for o in os.environ.get("INTELLIFLOW_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+if allowed_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=allowed_origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type", "X-API-Key"],
+    )
 
 sim = Simulation()
 
@@ -166,13 +219,16 @@ def setup_simulation():
 
 setup_simulation()
 
-class ConfigUpdate(BaseModel):
-    is_paused: Optional[bool] = None
-    speed_multiplier: Optional[float] = None
-    global_routing_algorithm: Optional[str] = None
-    current_preset: Optional[str] = None
+def spawn(vehicle_type: str) -> dict:
+    if len(sim.vehicles) >= MAX_ACTIVE_VEHICLES:
+        raise HTTPException(status_code=429, detail="Too many active vehicles")
+    start, end = random.sample(list(sim.graph.nodes), 2)
+    vid = f"{vehicle_type.upper()}_{uuid.uuid4().hex[:12]}"
+    sim.add_vehicle(vid, start, end, vehicle_type, global_routing_algorithm)
+    return {"id": vid, "start": start, "end": end, "type": vehicle_type}
 
-@app.post("/config")
+
+@app.post("/config", dependencies=[Depends(require_key)])
 async def update_config(cfg: ConfigUpdate):
     global is_paused, speed_multiplier, global_routing_algorithm, current_preset, sim
     if cfg.is_paused is not None:
@@ -187,17 +243,10 @@ async def update_config(cfg: ConfigUpdate):
         setup_simulation()
     return {"status": "updated"}
 
+
 @app.get("/state")
 async def get_state():
-    global is_paused, speed_multiplier
-    if not is_paused:
-        steps = int(speed_multiplier) if speed_multiplier >= 1.0 else 1
-        dt = 0.1 * (speed_multiplier / steps)
-        for _ in range(steps):
-            sim.step(dt)
-            
     state = sim.get_state()
-    # Add road blockages list to frontend state for visualization
     state["blockages"] = [
         {"u": u, "v": v} for (u, v), blocked in sim.road_blockages.items() if blocked
     ]
@@ -209,76 +258,51 @@ async def get_state():
     }
     return state
 
-@app.post("/reset")
+
+@app.post("/reset", dependencies=[Depends(require_key)])
 async def reset():
     global sim
     sim = Simulation()
     setup_simulation()
     return {"status": "reset"}
 
-@app.post("/add_vehicle")
+
+@app.post("/add_vehicle", dependencies=[Depends(require_key)])
 async def add_vehicle(v: VehicleCreate):
-    algo = v.algorithm if v.algorithm else global_routing_algorithm
-    sim.add_vehicle(v.id, v.start_node, v.destination_node, v.vehicle_type, algo)
+    if v.start_node not in sim.graph.nodes or v.destination_node not in sim.graph.nodes:
+        raise HTTPException(status_code=404, detail="Unknown intersection")
+    if v.start_node == v.destination_node:
+        raise HTTPException(status_code=422, detail="Start and destination are the same")
+    if len(sim.vehicles) >= MAX_ACTIVE_VEHICLES:
+        raise HTTPException(status_code=429, detail="Too many active vehicles")
+    algo = v.algorithm or global_routing_algorithm
+    if not sim.add_vehicle(v.id, v.start_node, v.destination_node, v.vehicle_type, algo):
+        raise HTTPException(status_code=409, detail="Vehicle id already in use, or no route")
     return {"status": "added", "id": v.id}
 
-@app.get("/spawn_random_vehicle")
+
+@app.post("/spawn_random_vehicle", dependencies=[Depends(require_key)])
 async def spawn_random_vehicle():
-    nodes = list(sim.graph.nodes.keys())
-    if not nodes: return {}
-    start = random.choice(nodes)
-    end = random.choice(nodes)
-    while start == end: end = random.choice(nodes)
-    
-    vtype = get_random_vehicle_type()
-    vid = f"{vtype.upper()}_{int(time.time() * 1000)}_{random.randint(0, 999)}"
-    sim.add_vehicle(vid, start, end, vtype, global_routing_algorithm)
-    return {"id": vid, "start": start, "end": end, "type": vtype}
+    return spawn(get_random_vehicle_type())
 
-@app.get("/spawn_batch")
-async def spawn_batch(count: int = 10):
-    nodes = list(sim.graph.nodes.keys())
-    if not nodes: return {"status": "error", "message": "No nodes"}
-    
-    spawned = 0
+
+@app.post("/spawn_batch", dependencies=[Depends(require_key)])
+async def spawn_batch(count: int = Query(default=10, ge=1, le=500)):
+    count = min(count, MAX_ACTIVE_VEHICLES - len(sim.vehicles))
     for _ in range(count):
-        start = random.choice(nodes)
-        end = random.choice(nodes)
-        while start == end: end = random.choice(nodes)
-        
-        vtype = get_random_vehicle_type()
-        vid = f"{vtype.upper()}_{int(time.time() * 1000)}_{random.randint(0, 99999)}"
-        sim.add_vehicle(vid, start, end, vtype, global_routing_algorithm)
-        spawned += 1
-    return {"status": "success", "spawned": spawned}
+        spawn(get_random_vehicle_type())
+    return {"status": "success", "spawned": count}
 
-@app.get("/spawn_emergency_vehicle")
+
+@app.post("/spawn_emergency_vehicle", dependencies=[Depends(require_key)])
 async def spawn_emergency_vehicle():
-    nodes = list(sim.graph.nodes.keys())
-    if len(nodes) < 2: return {}
-    
-    start = random.choice(nodes)
-    end = random.choice(nodes)
-    while start == end:
-        end = random.choice(nodes)
-    
-    vid = f"EMERGENCY_{int(time.time())}"
-    sim.add_vehicle(vid, start, end, "ambulance", global_routing_algorithm)
-    return {"id": vid, "start": start, "end": end}
+    return spawn("ambulance")
 
-@app.get("/spawn_vip_convoy")
+
+@app.post("/spawn_vip_convoy", dependencies=[Depends(require_key)])
 async def spawn_vip_convoy():
-    nodes = list(sim.graph.nodes.keys())
-    if len(nodes) < 2: return {}
-    
-    start = random.choice(nodes)
-    end = random.choice(nodes)
-    while start == end:
-        end = random.choice(nodes)
-    
-    vid = f"VIP_CONVOY_{int(time.time())}"
-    sim.add_vehicle(vid, start, end, "vip", global_routing_algorithm)
-    return {"id": vid, "start": start, "end": end}
+    return spawn("vip")
+
 
 @app.get("/map")
 async def get_map():
@@ -305,4 +329,4 @@ else:
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("app:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("app:app", host="127.0.0.1", port=8000, reload=True)
