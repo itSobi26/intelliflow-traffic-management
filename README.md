@@ -1,102 +1,70 @@
-﻿# IntelliFlow: AI-Driven Emergency Prioritization & Tactical Traffic Management System
+# IntelliFlow
 
-[![Python](https://img.shields.io/badge/Python-3.8%2B-blue.svg)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.100%2B-009688.svg)](https://fastapi.tiangolo.com/)
-[![License: All Rights Reserved](https://img.shields.io/badge/License-Proprietary-red.svg)](#license)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-An intelligent, real-time urban traffic management solution engineered to modernize municipal transit corridors and eliminate emergency response bottlenecks. By combining **Graph Theory**, **heuristic pathfinding**, and **dynamic signal preemption**, IntelliFlow transforms static, fixed-timer intersections into an adaptive, demand-driven network.
+A traffic signal simulator that adapts to demand and clears the way for ambulances. It runs on an ordinary laptop and includes simplified maps of Islamabad, Rawalpindi and Karachi.
 
----
+**Status: simulation only.** IntelliFlow has not been connected to real signals or tested on a real road. Do not use it to control traffic.
 
-## 📌 Problem Overview
+## What it does
 
-Urban metropolitan centers face critical delays in emergency transit due to legacy, static traffic signaling. Standard timer-based traffic lights cannot detect real-time congestion spikes or prioritize vital responder vehicles (ambulances, fire engines, emergency logistics). 
+- **Adaptive signals.** Each junction picks its next green from queue length, waiting time and driver frustration, using a hand-tuned formula.
+- **Ambulance priority.** An ambulance within 200 m gets a green, and the next junction on its route is warned early. Ambulances always rank above VIP convoys.
+- **Safe changes.** Every change of green passes through 3 s of yellow and 2 s of all-red, including for emergencies.
+- **Congestion-aware routing.** Vehicles re-route at each junction with A* or Dijkstra over live travel-time estimates.
+- **Mixed traffic.** Cars, rickshaws, ambulances and convoys move at different speeds.
+- **Protected controls.** Anyone who can reach the server can view the simulation; changing it needs an admin key.
 
-**IntelliFlow** solves this through:
-- **Emergency Vehicle Preemption (EVP):** Automatically detects high-priority vehicles and clears travel corridors using dynamic "Green-Wave" signal overrides.
-- **Demand-Driven Signal Optimization:** Dynamically adjusts signal timing based on real-time vehicle queue density rather than arbitrary clock cycles.
-- **Congestion Mitigation:** Employs graph algorithms to route traffic around bottlenecks and reduce vehicle idling time.
+There is no trained AI model in the project yet. The `ai_hybrid` option is A* search with congestion costs.
 
----
+## Results
 
-## 🚀 Key Features
+Simulated on a 12-junction grid, 10 minutes of arriving traffic, 5 random seeds, same vehicles for both controllers:
 
-* **Real-Time Priority Queueing:** Prioritizes transit for emergency services and authorized convoys.
-* **Dynamic "Green-Wave" Passage:** Pre-emptively synchronizes consecutive green signals along the emergency vehicle's calculated route.
-* **Graph-Theoretic Modeling:** Represents urban intersections as weighted network nodes with dynamic edge costs based on live vehicle density.
-* **Interactive Web Simulation Dashboard:** A live visual simulation interface built with HTML5, CSS3, and JavaScript demonstrating real-time traffic flow, signal state changes, and emergency routing.
-* **RESTful Simulation Backend:** Built on FastAPI for high-throughput, low-latency state updates.
+| Demand | Signals | Vehicles | Mean wait | Ambulances | Mean ambulance wait |
+|---|---|---|---|---|---|
+| 30/min | Fixed 30 s | 1513 | 64.1 s | 33 | 61.8 s |
+| 30/min | Adaptive | 1513 | 17.3 s | 33 | 0.1 s |
+| 90/min | Fixed 30 s | 4525 | 65.2 s | 89 | 58.0 s |
+| 90/min | Adaptive | 4525 | 21.7 s | 89 | 0.2 s |
 
----
+Waits are the total time stopped at signals per trip. The simulator has no car-following or road-capacity limits, and a fixed 30 s timer is a simple baseline, so real-world gains would differ. Reproduce the table with `python benchmarks/run.py`.
 
-## 🏗️ System Architecture
+## Run it
 
-`
-┌────────────────────────────────────────────────────────┐
-│                   Web Dashboard                        │
-│         (HTML5 / CSS3 / JavaScript Simulation UI)      │
-└──────────────────────────▲─────────────────────────────┘
-                           │ WebSocket / REST APIs
-┌──────────────────────────▼─────────────────────────────┐
-│                 FastAPI Backend Engine                 │
-│  ┌───────────────────────┬───────────────────────────┐ │
-│  │   Weighted Graph      │  Emergency Preemption     │ │
-│  │   Dijkstra's Router   │  Signal Controller        │ │
-│  └───────────────────────┴───────────────────────────┘ │
-│  ┌───────────────────────────────────────────────────┐ │
-│  │            Traffic Simulation Loop                │ │
-│  └───────────────────────────────────────────────────┘ │
-└────────────────────────────────────────────────────────┘
-`
+Needs Python 3.10 or newer.
 
-1. **Detection & Ingestion:** Simulates vehicle arrivals and tracks priority tags at each junction.
-2. **Intelligence Engine:** Computes optimal route costs and overrides signal states dynamically using weighted shortest-path algorithms.
-3. **Execution & Visualization:** Visualizes signal phases (Red, Yellow, Green) and vehicle movements across the network in real-time.
+```bash
+cd IntelliFlow/backend
+python -m venv .venv
+source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+uvicorn app:app
+```
 
----
+Open http://127.0.0.1:8000. The server log shows an admin key; the page asks for it the first time you change something. See [HOW_TO_RUN.md](HOW_TO_RUN.md) for settings.
 
-## 🛠️ Tech Stack
+## Test it
 
-- **Backend:** Python 3.8+, FastAPI, Uvicorn, Pydantic
-- **Frontend / Visualization:** Vanilla JavaScript (ES6+), Modern CSS3, HTML5 Canvas / DOM
-- **Algorithms & Data Structures:** Weighted Adjacency Lists, Priority Queues (Min-Heaps), Dijkstra's Shortest Path Algorithm
+From the project's main folder:
 
----
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
 
-## ⚡ Quickstart Guide
+## Roadmap
 
-### 1. Prerequisites
-- Python 3.8 or higher installed on your machine.
-- Modern web browser (Chrome, Edge, Firefox).
+- Count vehicles from recorded video, then from a low-cost camera device
+- Compare against SUMO, a standard traffic simulator
+- Fall back to a fixed-time plan when a sensor or the server fails
 
-### 2. Backend Setup
-1. Open your terminal and navigate to the backend directory:
-   `ash
-   cd IntelliFlow/backend
-   `
-2. Create and activate a virtual environment:
-   `ash
-   # Windows:
-   python -m venv .venv
-   .venv\Scripts\activate
-   `
-3. Install required dependencies:
-   `ash
-   pip install -r requirements.txt
-   `
-4. Start the FastAPI server:
-   `ash
-   uvicorn app:app --reload
-   `
-   *The API will be live at http://127.0.0.1:8000.*
+## Contributing
 
-### 3. Frontend Visualization
-1. Open IntelliFlow/frontend/index.html in your web browser (or use VS Code / Antigravity Live Server).
-2. Use the interactive controls to simulate vehicle spawns, trigger emergency preemption, and observe real-time signal adjustments.
+Issues and pull requests are welcome. Please add a test for any change to signal behaviour, and keep `pytest` passing. To report a security problem, see [SECURITY.md](SECURITY.md).
 
----
+## License
 
-## 📄 License & Attribution
+Copyright 2026 Soban Abbasi
 
-Copyright (c) 2026. All rights reserved.  
-This project is made available for evaluation, academic review, and portfolio demonstration purposes. No unauthorized commercial redistribution or uncredited reuse is permitted.
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).

@@ -3,6 +3,9 @@ import heapq
 import math
 from typing import List, Dict, Tuple
 
+METERS_PER_UNIT = 15.0      # one map unit in metres
+FREE_FLOW_SPEED = 60 / 3.6  # m/s, used to turn distance into travel time
+
 class Node:
     """Represents an intersection."""
     def __init__(self, id: str, x: float, y: float):
@@ -17,8 +20,8 @@ class Edge:
         self.u = u
         self.v = v
         self.capacity = capacity
-        # Congestion 'cost' can dynamically change
-        self.congestion_cost = 1.0  # Default travel time/cost
+        # Travel time in seconds. add_edge sets the free-flow value.
+        self.congestion_cost = 1.0
 
 class Graph:
     """
@@ -37,16 +40,31 @@ class Graph:
     def add_edge(self, u: str, v: str, capacity: int = 10):
         if u in self.nodes and v in self.nodes:
             edge = Edge(u, v, capacity)
+            edge.congestion_cost = self.free_flow_time(u, v)
             self.edges[u].append(edge)
             # Directed graph? Roads are usually two way but modeled as separate directed edges.
             # Assuming one way for simplicity unless added twice.
     
+    def free_flow_time(self, u: str, v: str) -> float:
+        """Straight-line travel time in seconds with no traffic."""
+        a, b = self.nodes[u], self.nodes[v]
+        return math.hypot(a.x - b.x, a.y - b.y) * METERS_PER_UNIT / FREE_FLOW_SPEED
+
+    def heuristic(self, node_id: str, end_node: str) -> float:
+        """A* estimate in the same unit as edge costs (seconds).
+
+        It never exceeds the real cost, so A* returns an optimal path. The tiny
+        factor guards against floating-point rounding.
+        """
+        return self.free_flow_time(node_id, end_node) * (1 - 1e-9)
+
     def update_congestion(self, u: str, v: str, cost: float):
         """Update the cost of an edge based on real-time data."""
         if u in self.edges:
             for edge in self.edges[u]:
                 if edge.v == v:
-                    edge.congestion_cost = cost
+                    # Below free flow, the A* heuristic would overestimate.
+                    edge.congestion_cost = max(cost, self.free_flow_time(u, v))
                     break
 
     def get_neighbors(self, node_id: str) -> List[Tuple[str, float]]:
@@ -114,10 +132,7 @@ class Graph:
         g_scores = {node: float('inf') for node in self.nodes}
         g_scores[start_node] = 0.0
         
-        dest_node = self.nodes[end_node]
-        def heuristic(node_id: str) -> float:
-            n = self.nodes[node_id]
-            return math.sqrt((n.x - dest_node.x)**2 + (n.y - dest_node.y)**2) * 15.0
+        heuristic = lambda node_id: self.heuristic(node_id, end_node)
             
         pq = [(heuristic(start_node), start_node)]
         previous = {node: None for node in self.nodes}
@@ -156,7 +171,7 @@ class Graph:
     def congestion_aware_shortest_path(self, start_node: str, end_node: str, congestion_weights: Dict[Tuple[str, str], float]) -> List[str]:
         """
         Dijkstra variant that considers dynamic edge congestion.
-        congestion_weights is a mapping of (u, v) -> float multiplier >= 1.0
+        congestion_weights maps (u, v) -> total edge cost in seconds.
         """
         if start_node not in self.nodes or end_node not in self.nodes:
             return []
@@ -180,8 +195,7 @@ class Graph:
                 
             for edge in self.edges[current_node]:
                 neighbor = edge.v
-                multiplier = congestion_weights.get((current_node, neighbor), 1.0)
-                weight = edge.congestion_cost * multiplier
+                weight = congestion_weights.get((current_node, neighbor), edge.congestion_cost)
                 
                 distance = current_cost + weight
                 if distance < distances[neighbor]:
@@ -202,7 +216,7 @@ class Graph:
 
     def ai_hybrid_shortest_path(self, start_node: str, end_node: str, edge_costs: Dict[Tuple[str, str], float]) -> List[str]:
         """
-        AI-Hybrid Search Algorithm.
+        Congestion-aware A* (called "ai_hybrid" in the API; no trained model).
         Combines A* heuristic (Euclidean distance to target) with Dijkstra's structure.
         Uses dynamic edge costs (weights) passed from the simulation which capture
         distance, real-time congestion, vehicle frustration, and slow vehicle delays.
@@ -213,10 +227,7 @@ class Graph:
         g_scores = {node: float('inf') for node in self.nodes}
         g_scores[start_node] = 0.0
         
-        dest_node = self.nodes[end_node]
-        def heuristic(node_id: str) -> float:
-            n = self.nodes[node_id]
-            return math.sqrt((n.x - dest_node.x)**2 + (n.y - dest_node.y)**2) * 15.0
+        heuristic = lambda node_id: self.heuristic(node_id, end_node)
             
         pq = [(heuristic(start_node), start_node)]
         previous = {node: None for node in self.nodes}
@@ -252,5 +263,3 @@ class Graph:
             current = previous[current]
         
         return path[::-1]
-
-

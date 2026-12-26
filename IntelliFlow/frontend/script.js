@@ -31,6 +31,38 @@ const algorithmSelect = document.getElementById('algorithm-select');
 const playPauseBtn = document.getElementById('play-pause-btn');
 const speedSelect = document.getElementById('speed-select');
 
+// Sends a change to the server with the admin key. The key is asked for once and
+// kept only for this browser tab.
+function savedKey() {
+    try { return sessionStorage.getItem('intelliflow-key') || ''; } catch (e) { return ''; }
+}
+
+async function apiPost(path, body) {
+    let key = savedKey();
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const res = await fetch(path, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-API-Key': key },
+            body: body ? JSON.stringify(body) : undefined
+        });
+        if (res.status !== 401) {
+            if (res.ok) {
+                try { sessionStorage.setItem('intelliflow-key', key); } catch (e) { /* not kept */ }
+            } else {
+                console.error(path, res.status, await res.text());
+            }
+            return res.ok;
+        }
+        if (attempt === 0) {
+            // Header values must be plain ASCII, or fetch throws.
+            key = (window.prompt('Admin key (shown in the server log):') || '').replace(/[^\x21-\x7E]/g, '');
+            if (!key) return false;
+        }
+    }
+    window.alert('Wrong admin key.');
+    return false;
+}
+
 async function init() {
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
@@ -542,11 +574,7 @@ function updateStats() {
 
 // Config modifiers
 async function updateConfig(configObj) {
-    await fetch('/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(configObj)
-    });
+    return apiPost('/config', configObj);
 }
 
 // Core Simulation Controls
@@ -576,24 +604,24 @@ algorithmSelect.addEventListener('change', async () => {
 
 // Spawn Buttons
 document.getElementById('spawn-single-btn').addEventListener('click', async () => {
-    await fetch('/spawn_random_vehicle');
+    await apiPost('/spawn_random_vehicle');
 });
 
 document.getElementById('spawn-btn').addEventListener('click', async () => {
     const count = document.getElementById('spawn-count').value;
-    await fetch(`/spawn_batch?count=${count}`);
+    await apiPost(`/spawn_batch?count=${count}`);
 });
 
 document.getElementById('emergency-btn').addEventListener('click', async () => {
-    await fetch('/spawn_emergency_vehicle');
+    await apiPost('/spawn_emergency_vehicle');
 });
 
 document.getElementById('convoy-btn').addEventListener('click', async () => {
-    await fetch('/spawn_vip_convoy');
+    await apiPost('/spawn_vip_convoy');
 });
 
 document.getElementById('reset-btn').addEventListener('click', async () => {
-    await fetch('/reset', { method: 'POST' });
+    await apiPost('/reset');
     // Reset points
     clearPoints();
     await loadMap();
@@ -622,16 +650,12 @@ customSpawnBtn.addEventListener('click', async () => {
     const vType = document.getElementById('custom-vehicle-type').value;
     const vAlgo = document.getElementById('custom-vehicle-algorithm').value;
 
-    await fetch('/add_vehicle', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            id: vId,
-            start_node: selectedStartNode.id,
-            destination_node: selectedEndNode.id,
-            vehicle_type: vType,
-            algorithm: vAlgo
-        })
+    await apiPost('/add_vehicle', {
+        id: vId,
+        start_node: selectedStartNode.id,
+        destination_node: selectedEndNode.id,
+        vehicle_type: vType,
+        algorithm: vAlgo
     });
 
     clearPoints();
